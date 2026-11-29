@@ -2,7 +2,7 @@
 
 Ядро - это всё, что одинаково на каждом узле: STM32G0B1 с кварцем, трансивер
 TCAN332G, две колодки шины с терминатором, питание 5 В -> 3.3 В через диодное
-ИЛИ и AP2210K, USB-C для DFU, кнопки RESET/BOOT, отладочная гребёнка
+ИЛИ и AP2210K, USB-C для DFU с ESD-защитой, кнопки RESET/BOOT, отладочная гребёнка
 (SWD + NRST + UART), светодиод состояния.
 Узел (вольтметр, шлюз, LIN...) добавляет к ядру только свою часть.
 
@@ -38,6 +38,7 @@ SO8 = ("Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm")
 SOT23 = ("Package_TO_SOT_SMD", "SOT-23")
 SOT235 = ("Package_TO_SOT_SMD", "SOT-23-5")
 SOT238 = ("Package_TO_SOT_SMD", "SOT-23-8")
+SOT236 = ("Package_TO_SOT_SMD", "SOT-23-6")
 XTAL = ("Crystal", "Crystal_SMD_5032-2Pin_5.0x3.2mm")
 SMA = ("Diode_SMD", "D_SMA")
 LED0805 = ("LED_SMD", "LED_0805_2012Metric")
@@ -164,6 +165,12 @@ PARTS = {
     "J3": (USBC_LIBID, "USB-C", USBCFP, None, (60, 255)),
     "R9": ("Device:R", "5.1k", R0402, {"1": "CC1", "2": "GND"}, (125, 258)),
     "R10": ("Device:R", "5.1k", R0402, {"1": "CC2", "2": "GND"}, (150, 258)),
+    # ESD-защита USB: D+, D- и VBUS одной микросхемой, 3.5 пФ на линию -
+    # для USB 2.0 незаметно. Порт USB - единственный разъём, который трогают
+    # руками и втыкают куда попало. Пары выводов 1/6 и 3/4 внутри соединены.
+    "U5": ("Power_Protection:USBLC6-2SC6", "USBLC6-2SC6", SOT236,
+           {"1": "USB_DP", "6": "USB_DP", "3": "USB_DM", "4": "USB_DM",
+            "2": "GND", "5": "VBUS"}, (185, 258)),
 }
 
 REFS = tuple(PARTS)
