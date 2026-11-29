@@ -1,4 +1,4 @@
-ERC report (2026-11-22T13:48:12, Encoding UTF8)
+ERC report (2026-11-29T17:01:23, Encoding UTF8)
 Report includes: Errors
 
 ***** Sheet /
@@ -23,9 +23,6 @@ Report includes: Errors
 [pin_not_connected]: Pin not connected
     ; error
     @(132.06 mm, 117.46 mm): Symbol U1 Pin 3 [PC15, Bidirectional, Line]
-[missing_power_pin]: Symbol U4 has input power pins in units [ C ] that are not placed
-    ; error
-    @(165.00 mm, 45.00 mm): Symbol U4 [LMV358]
 [pin_not_connected]: Pin not connected
     ; error
     @(187.94 mm, 89.52 mm): Symbol U1 Pin 15 [PA4, Bidirectional, Line]
@@ -78,7 +75,7 @@ Report includes: Errors
     ; error
     @(187.94 mm, 160.64 mm): Symbol U1 Pin 27 [PB15, Bidirectional, Line]
 
- ** ERC messages: 25  Errors 25  Warnings 0
+ ** ERC messages: 24  Errors 24  Warnings 0
 
  ** Ignored checks:
     - Global label only appears once in the schematic

@@ -93,17 +93,21 @@ def raw_symbol(lib, name):
 
 
 class Pin:
-    __slots__ = ("number", "name", "etype", "x", "y", "rot", "length")
+    __slots__ = ("number", "name", "etype", "x", "y", "rot", "length", "unit")
 
-    def __init__(self, number, name, etype, x, y, rot, length):
+    def __init__(self, number, name, etype, x, y, rot, length, unit=0):
         self.number, self.name, self.etype = number, name, etype
         self.x, self.y, self.rot, self.length = x, y, rot, length
+        self.unit = unit
 
     def __repr__(self):
         return "Pin(%s,%s)" % (self.number, self.name)
 
 
 def parse_pins(blk):
+    # блок части символа называется "<имя>_<часть>_<вариант>"; часть 0 - общая для всех
+    mu = re.match(r'\(symbol "[^"]*_(\d+)_\d+"', blk)
+    unit = int(mu.group(1)) if mu else 0
     pins = []
     for m in re.finditer(r"\(pin (\w+) \w+", blk):
         pb = block(blk, m.start())
@@ -122,6 +126,7 @@ def parse_pins(blk):
                 float(at.group(2)),
                 float(at.group(3)),
                 float(ln.group(1)) if ln else 2.54,
+                unit,
             )
         )
     return pins
@@ -166,6 +171,8 @@ class Symbol:
         self.pn_offset = float(m.group(1)) if m else 0.508
         self.pn_hide = _hidden(pn)
         self.pindict = {p.number: p for p in self.pins}
+        # части многосекционного символа (LMV358: A, B и питание); у обычного - одна
+        self.units = sorted({p.unit for p in self.pins if p.unit > 0}) or [1]
         self._bbox = None
 
     def bbox(self):
@@ -224,11 +231,21 @@ def get_symbol(libid):
 
 
 # ---------------------------------------------------------------- модель схемы
+# Шаг, с которым части многосекционного символа встают вправо от первой,
+# если их места не заданы явно: тело, провода и метки соседей не сходятся.
+UNIT_STEP = 45.72
+
+
 class Part:
-    def __init__(self, ref, libid, value, footprint, nets, at=(0, 0), datasheet="~", dnp=False):
+    def __init__(self, ref, libid, value, footprint, nets, at=(0, 0), datasheet="~", dnp=False,
+                 units=None):
         self.ref, self.libid, self.value, self.footprint = ref, libid, value, footprint
         self.nets = dict(nets)          # {pin_number: net_name}
         self.at = at
+        # места частей символа: {часть: (x, y)}; первая часть стоит в at
+        self.unit_at = {u: (at[0] + UNIT_STEP * i, at[1]) for i, u in enumerate(get_symbol(libid).units)}
+        self.unit_at.update(units or {})
+        self.unit_at[get_symbol(libid).units[0]] = at
         self.datasheet = datasheet
         self.dnp = dnp
         self.sym = get_symbol(libid)
@@ -236,9 +253,15 @@ class Part:
             if pn not in self.sym.pindict:
                 raise KeyError("%s: нет вывода %s в %s" % (ref, pn, libid))
 
+    def pin_unit(self, number):
+        """Часть символа, на которой рисуется вывод (общие выводы - на первой)."""
+        u = self.sym.pindict[number].unit
+        return u if u > 0 else self.sym.units[0]
+
     def pinpos(self, number):
         p = self.sym.pindict[number]
-        return (self.at[0] + p.x, self.at[1] - p.y)
+        ux, uy = self.unit_at[self.pin_unit(number)]
+        return (ux + p.x, uy - p.y)
 
 
 class Design:
@@ -308,21 +331,25 @@ class Design:
             o.append("  )")
 
         for p in self.parts:
+          for unit in p.sym.units:
+            ax, ay = p.unit_at[unit]
             su = U()
             # Reference/Value ставим над символом, выше всего, что рисуется вокруг него,
             # включая метки, уходящие вверх - иначе они наезжают на тело символа
             x0, y0, x1, y1 = p.sym.bbox()
-            top = p.at[1] - y1
+            top = ay - y1
             for pn, net in p.nets.items():
+                if p.pin_unit(pn) != unit:
+                    continue
                 pin = p.sym.pindict[pn]
                 if (pin.rot + 180.0) % 360.0 == 90.0:   # провод и вертикальная метка уходят вверх
-                    top = min(top, p.at[1] - pin.y - 5.08 - 1.6 - 0.95 * len(net))
+                    top = min(top, ay - pin.y - 5.08 - 1.6 - 0.95 * len(net))
             if x1 - x0 < 6.0:
                 # узкие двухвыводные детали: имя и номинал сбоку, иначе метки их накрывают
-                rx, ry, vy = p.at[0] + x1 + 1.0, p.at[1] - 1.27, p.at[1] + 1.27
+                rx, ry, vy = ax + x1 + 1.0, ay - 1.27, ay + 1.27
             else:
-                rx, ry, vy = p.at[0] + x0, top - 3.81, top - 1.27
-            o.append('  (symbol (lib_id "%s") (at %g %g 0) (unit 1)' % (p.libid, p.at[0], p.at[1]))
+                rx, ry, vy = ax + x0, top - 3.81, top - 1.27
+            o.append('  (symbol (lib_id "%s") (at %g %g 0) (unit %d)' % (p.libid, ax, ay, unit))
             o.append("    (in_bom yes) (on_board yes) (dnp %s) (fields_autoplaced)" % ("yes" if p.dnp else "no"))
             o.append("    (uuid %s)" % su)
             o.append('    (property "Reference" "%s" (at %g %g 0)' % (p.ref, rx, ry))
@@ -331,17 +358,18 @@ class Design:
             o.append('    (property "Value" "%s" (at %g %g 0)' % (p.value, rx, vy))
             o.append("      (effects (font (size 1.27 1.27)) (justify left))")
             o.append("    )")
-            o.append('    (property "Footprint" "%s" (at %g %g 0)' % (p.footprint, p.at[0], p.at[1]))
+            o.append('    (property "Footprint" "%s" (at %g %g 0)' % (p.footprint, ax, ay))
             o.append("      (effects (font (size 1.27 1.27)) hide)")
             o.append("    )")
-            o.append('    (property "Datasheet" "%s" (at %g %g 0)' % (p.datasheet, p.at[0], p.at[1]))
+            o.append('    (property "Datasheet" "%s" (at %g %g 0)' % (p.datasheet, ax, ay))
             o.append("      (effects (font (size 1.27 1.27)) hide)")
             o.append("    )")
             for pin in p.sym.pins:
-                o.append('    (pin "%s" (uuid %s))' % (pin.number, U()))
+                if pin.unit in (0, unit):
+                    o.append('    (pin "%s" (uuid %s))' % (pin.number, U()))
             o.append('    (instances')
             o.append('      (project "%s"' % self.name)
-            o.append('        (path "/%s" (reference "%s") (unit 1))' % (self.root_uuid, p.ref))
+            o.append('        (path "/%s" (reference "%s") (unit %d))' % (self.root_uuid, p.ref, unit))
             o.append("      )")
             o.append("    )")
             o.append("  )")

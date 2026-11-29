@@ -1,5 +1,5 @@
 ** Drc report for Volt-Node.kicad_pcb **
-** Created on 2026-11-22T13:48:10 **
+** Created on 2026-11-29T17:01:19 **
 ** Report includes: Errors, Warnings, Exclusions **
 
 ** Found 22 DRC violations **
@@ -33,6 +33,14 @@
     @(115.0000 mm, 132.5600 mm): PTH pad 12 [GND] of J6
 [silk_edge_clearance]: Silkscreen clipped by board edge
     Rule: board setup constraints silk; warning
+    @(100.0000 mm, 136.5000 mm): Segment on Edge.Cuts
+    @(101.7000 mm, 114.3000 mm): Segment of J3 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(100.0000 mm, 136.5000 mm): Segment on Edge.Cuts
+    @(101.7000 mm, 123.7000 mm): Segment of J3 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
     @(101.5000 mm, 100.0000 mm): Segment on Edge.Cuts
     @(135.9400 mm, 99.9400 mm): Segment of J1 on F.Silkscreen
 [silk_edge_clearance]: Silkscreen clipped by board edge
@@ -55,14 +63,6 @@
     Rule: board setup constraints silk; warning
     @(101.5000 mm, 100.0000 mm): Segment on Edge.Cuts
     @(146.0600 mm, 107.7600 mm): Segment of J1 on F.Silkscreen
-[silk_edge_clearance]: Silkscreen clipped by board edge
-    Rule: board setup constraints silk; warning
-    @(100.0000 mm, 136.5000 mm): Segment on Edge.Cuts
-    @(101.7000 mm, 114.3000 mm): Segment of J3 on F.Silkscreen
-[silk_edge_clearance]: Silkscreen clipped by board edge
-    Rule: board setup constraints silk; warning
-    @(100.0000 mm, 136.5000 mm): Segment on Edge.Cuts
-    @(101.7000 mm, 123.7000 mm): Segment of J3 on F.Silkscreen
 [silk_edge_clearance]: Silkscreen clipped by board edge
     Rule: board setup constraints silk; warning
     @(146.5000 mm, 138.0000 mm): Segment on Edge.Cuts
@@ -94,52 +94,10 @@
 
 ** Found 0 unconnected pads **
 
-** Found 15 Footprint errors **
-[net_conflict]: Pad net (VREFD) doesn't match net given by schematic (INP)
-    Local override; warning
-    @(126.0400 mm, 103.4700 mm): Pad 1 [VREFD] of C2 on F.Cu
-[net_conflict]: Pad net (FB) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(126.4450 mm, 107.5800 mm): Pad 3 [FB] of D2 on F.Cu
+** Found 1 Footprint errors **
 [footprint_symbol_mismatch]: Footprint attributes don't match symbol: 'Exclude from bill of materials' settings differ
     Local override; warning
     @(131.0050 mm, 135.8700 mm): Footprint JP1
-[net_conflict]: Pad net (FB) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(142.4125 mm, 120.2700 mm): Pad 2 [FB] of R2 on F.Cu
-[net_conflict]: Pad net (VREF) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(129.3300 mm, 103.4700 mm): Pad 2 [VREF] of R3 on F.Cu
-[net_conflict]: Pad net (FB) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(132.4100 mm, 115.1800 mm): Pad 1 [FB] of R4 on F.Cu
-[net_conflict]: Pad net (VREFD) doesn't match net given by schematic (INP)
-    Local override; warning
-    @(122.4300 mm, 103.4700 mm): Pad 2 [VREFD] of R5 on F.Cu
-[net_conflict]: Pad net (VREFD) doesn't match net given by schematic (INP)
-    Local override; warning
-    @(123.7100 mm, 103.4700 mm): Pad 1 [VREFD] of R6 on F.Cu
-[net_conflict]: Pad net (VREF) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(122.2125 mm, 115.2425 mm): Pad 12 [VREF] of U1 on F.Cu
-[net_conflict]: Pad net (FB) doesn't match net given by schematic (AOUT)
-    Local override; warning
-    @(135.6200 mm, 111.9700 mm): Pad 2 [FB] of U4 on F.Cu
-[net_conflict]: No corresponding pin found in schematic
-    Local override; warning
-    @(135.6200 mm, 109.4300 mm): Pad 4 [GND] of U4 on F.Cu
-[net_conflict]: No corresponding pin found in schematic
-    Local override; warning
-    @(130.6700 mm, 109.4300 mm): Pad 5 [VREFD] of U4 on F.Cu
-[net_conflict]: No corresponding pin found in schematic
-    Local override; warning
-    @(130.6700 mm, 110.7000 mm): Pad 6 [VREF] of U4 on F.Cu
-[net_conflict]: No corresponding pin found in schematic
-    Local override; warning
-    @(130.6700 mm, 111.9700 mm): Pad 7 [VREF] of U4 on F.Cu
-[net_conflict]: No corresponding pin found in schematic
-    Local override; warning
-    @(130.6700 mm, 113.2400 mm): Pad 8 [+3V3] of U4 on F.Cu
 
 ** Ignored checks **
     - Footprint has no courtyard defined

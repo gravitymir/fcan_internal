@@ -157,10 +157,13 @@ core.add(d, mcu={"11": "VOUT",     # PA0 - АЦП: измерение
                  "48": "EXP_SDA"}) # PB9 - I2C1_SDA
 
 # --- измерительный тракт: как в volt_probe, один в один
-P = lambda ref, lib, val, fp, nets, at: d.add(kigen.Part(ref, lib, val, "%s:%s" % fp, nets, at=at))
+P = lambda ref, lib, val, fp, nets, at, **kw: d.add(kigen.Part(ref, lib, val, "%s:%s" % fp, nets, at=at, **kw))
+# U4 - три части символа: A - усилитель, B - повторитель опоры, C - питание.
+# B и C стоят на свободном месте справа, чтобы их метки не легли на соседей.
 P("U4", "Amplifier_Operational:LMV358", "LMV358", SO8,
   {"1": "AOUT", "2": "FB", "3": "INP", "4": "GND",
-   "5": "VREFD", "6": "VREF", "7": "VREF", "8": "+3V3"}, (165, 45))
+   "5": "VREFD", "6": "VREF", "7": "VREF", "8": "+3V3"}, (165, 45),
+  units={2: (360, 40), 3: (400, 40)})
 P("J4", "Connector_Generic:Conn_01x02", "PROBE", HDR2, {"1": "VIN+", "2": "VIN-"}, (55, 40))
 P("R1", "Device:R", "470k", R0805, {"1": "VIN+", "2": "INP"}, (95, 25))
 P("R2", "Device:R", "470k", R0805, {"1": "VIN-", "2": "FB"}, (95, 60))
