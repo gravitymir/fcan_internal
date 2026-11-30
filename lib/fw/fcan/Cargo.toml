@@ -1,0 +1,12 @@
+[package]
+name = "fcan"
+version = "0.1.0"
+edition = "2024"
+description = "Протокол внутренней шины CAN FD (docs/PROTOCOL.md): идентификаторы и форматы кадров"
+publish = false
+
+[dependencies]
+defmt = { version = "1.0", optional = true }
+
+[features]
+defmt = ["dep:defmt"]
