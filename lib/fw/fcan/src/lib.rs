@@ -42,6 +42,38 @@ pub mod node {
     pub const VOLT: u8 = 2;
     pub const CAN_GW: u8 = 3;
     pub const LIN_GW: u8 = 4;
+
+    /// Адрес, который можно дать узлу командой `ADDR`: не «всем» и не мастер.
+    pub fn assignable(a: u8) -> bool {
+        (2..16).contains(&a)
+    }
+}
+
+/// Кадр, который шлёт только узел с адресом `me`: ответ, измерение, ответ на
+/// поиск, подтверждение BOOT. Принял такой от другого - на шине два узла с
+/// одним адресом (кадры загрузчика сюда не попадают: это классы 0 и 1).
+pub fn sent_by(id: Id, me: u8) -> bool {
+    id.node == me
+        && match id.class {
+            Class::Reply | Class::Measure => true,
+            Class::Discover => id.node != node::BROADCAST,
+            Class::Boot => id.channel == 1,
+            _ => false,
+        }
+}
+
+/// Когда и на каком канале узел отвечает на поиск: по номеру кристалла. Два
+/// одинаковых узла на одном адресе так почти всегда расходятся - разные
+/// идентификаторы делят шину арбитражем, одинаковые - разным временем. Иначе
+/// их ответы с одним идентификатором и разными данными сталкивались бы.
+/// Возвращает канал и задержку, мс.
+pub fn discover_slot(uid: &[u8; 12]) -> (u8, u32) {
+    // FNV-1a
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in uid {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    ((h & 7) as u8, (h >> 3) % 32 * 3)
 }
 
 /// Стандартный 11-битный идентификатор: класс (4 бита) | узел (4) | канал (3).
@@ -100,21 +132,32 @@ pub enum Error {
 
 // ------------------------------------------------------------------ поиск узлов
 
-/// Ответ на поиск (класс 15, свой адрес, канал 0). Запрос - пустой кадр класса 15
-/// на адрес 0.
+/// Ответ на поиск (класс 15, свой адрес, канал - `discover_slot`). Запрос -
+/// пустой кадр класса 15 на адрес 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct NodeInfo {
     pub proto: u8,
+    /// Адрес на шине - сейчас.
     pub node: u8,
     /// Версия прошивки: старшая, младшая, исправление.
     pub fw: [u8; 3],
     /// Уникальный номер кристалла STM32 (96 бит).
     pub uid: [u8; 12],
+    /// Что за узел: адрес по умолчанию для этого вида (`node::VOLT`, ...).
+    /// Адрес можно сменить командой `ADDR`, вид - нет.
+    pub kind: u8,
+    /// Флаги `node_flag::*`.
+    pub flags: u8,
+}
+
+pub mod node_flag {
+    /// Узел слышал чужие кадры со своим адресом: на шине двойник.
+    pub const ADDR_CONFLICT: u8 = 0x01;
 }
 
 impl NodeInfo {
-    pub const LEN: usize = 17;
+    pub const LEN: usize = 19;
 
     pub fn write(&self, buf: &mut [u8]) -> Result<usize, Error> {
         let b = buf.get_mut(..Self::LEN).ok_or(Error::NoRoom)?;
@@ -122,6 +165,8 @@ impl NodeInfo {
         b[1] = self.node;
         b[2..5].copy_from_slice(&self.fw);
         b[5..17].copy_from_slice(&self.uid);
+        b[17] = self.kind;
+        b[18] = self.flags;
         Ok(Self::LEN)
     }
 
@@ -131,7 +176,7 @@ impl NodeInfo {
         let mut uid = [0; 12];
         fw.copy_from_slice(&b[2..5]);
         uid.copy_from_slice(&b[5..17]);
-        Ok(NodeInfo { proto: b[0], node: b[1], fw, uid })
+        Ok(NodeInfo { proto: b[0], node: b[1], fw, uid, kind: b[17], flags: b[18] })
     }
 }
 
@@ -150,6 +195,12 @@ pub mod op {
     /// шлёт её всем (адрес 0) на время прошивки узла по шине: ПЗУ-загрузчик
     /// принял бы чужой кадр за команду. Срок - на случай, если мастер не вернётся.
     pub const SILENT: u8 = 0x05;
+    /// Сменить адрес узлу с этим номером кристалла. Шлётся всем (адрес 0):
+    /// у двух одинаковых узлов адрес общий. Аргументы: uid (12 байт), новый
+    /// адрес (`node::assignable`). Остальные узлы молчат. Ответ - уже с нового
+    /// адреса, байт: 1 - записан во флеш, 0 - только до сброса; следом узел
+    /// объявляется на новом адресе, как после включения.
+    pub const ADDR: u8 = 0x06;
 
     // вольтметр
     /// Аргумент: период измерений, мс, u16 LE. 0 - не слать.
@@ -161,6 +212,12 @@ pub mod op {
     pub const VOLT_ZERO: u8 = 0x42;
     /// Что за провод под щупом: ответ - `WireReport`.
     pub const VOLT_WIRE: u8 = 0x43;
+    /// Осциллограмма. Аргументы: окно (0 - быстрое 2.29 Msps, 1 - медленное
+    /// 185 ksps), шаг прореживания `u16` (1 - каждый отсчёт; иначе среднее по
+    /// шагу), число точек `u16` (до 8192 / шаг). Ответ - байт: номер снимка.
+    /// Сам снимок - измерениями: `ScopeHead` на канале 2, затем `ScopeChunk`
+    /// на канале 3. `Busy` - предыдущий ещё не ушёл.
+    pub const VOLT_SCOPE: u8 = 0x44;
 }
 
 /// Итог команды - третий байт ответа.
@@ -249,6 +306,121 @@ pub mod volt_ch {
     pub const DC: u8 = 0;
     /// Что за провод под щупом, `WireReport`. Шлётся, когда вывод меняется.
     pub const WIRE: u8 = 1;
+    /// Заголовок осциллограммы, `ScopeHead`.
+    pub const SCOPE_HEAD: u8 = 2;
+    /// Отсчёты осциллограммы, `ScopeChunk`.
+    pub const SCOPE_DATA: u8 = 3;
+}
+
+// ------------------------------------------------------------------ осциллограмма
+
+/// Отсчёт осциллограммы - `i16` в единицах 10 мВ (±327 В: хватает с запасом,
+/// шаг АЦП вольтметра на щупах - около 21 мВ).
+pub const SCOPE_UNIT_MV: i32 = 10;
+/// Окно узла - отсчётов АЦП.
+pub const SCOPE_WINDOW: usize = 8192;
+
+pub mod scope_flag {
+    /// Найден фронт вверх через середину размаха: он стоит на `trig`.
+    pub const TRIGGERED: u8 = 0x01;
+    /// Вне диапазона ±43 В где-то в окне.
+    pub const OVER: u8 = 0x02;
+}
+
+/// мВ -> отсчёт осциллограммы, с округлением.
+pub fn scope_units(mv: i32) -> i16 {
+    let h = if mv < 0 { -SCOPE_UNIT_MV / 2 } else { SCOPE_UNIT_MV / 2 };
+    ((mv + h) / SCOPE_UNIT_MV).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
+/// Заголовок осциллограммы (измерение, канал `SCOPE_HEAD`). Идёт первым.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ScopeHead {
+    /// Номер снимка - из ответа на `VOLT_SCOPE`, повторяется в каждом куске.
+    pub shot: u8,
+    pub flags: u8,
+    /// Сколько точек придёт.
+    pub count: u16,
+    /// Частота точек (после прореживания), мГц.
+    pub rate_mhz: u32,
+    /// Номер точки, на которой фронт синхронизации.
+    pub trig: u16,
+}
+
+impl ScopeHead {
+    pub const LEN: usize = 10;
+
+    pub fn write(&self, buf: &mut [u8]) -> Result<usize, Error> {
+        let b = buf.get_mut(..Self::LEN).ok_or(Error::NoRoom)?;
+        b[0] = self.shot;
+        b[1] = self.flags;
+        b[2..4].copy_from_slice(&self.count.to_le_bytes());
+        b[4..8].copy_from_slice(&self.rate_mhz.to_le_bytes());
+        b[8..10].copy_from_slice(&self.trig.to_le_bytes());
+        Ok(Self::LEN)
+    }
+
+    pub fn read(buf: &[u8]) -> Result<Self, Error> {
+        let b = buf.get(..Self::LEN).ok_or(Error::Short)?;
+        Ok(ScopeHead {
+            shot: b[0],
+            flags: b[1],
+            count: u16::from_le_bytes([b[2], b[3]]),
+            rate_mhz: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+            trig: u16::from_le_bytes([b[8], b[9]]),
+        })
+    }
+}
+
+/// Кусок осциллограммы (измерение, канал `SCOPE_DATA`): снимок, сколько точек,
+/// номер первой, точки `i16`. До `PER_FRAME` точек - кадр 64 байта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeChunk<'a> {
+    pub shot: u8,
+    pub first: u16,
+    raw: &'a [u8],
+}
+
+impl<'a> ScopeChunk<'a> {
+    pub const PER_FRAME: usize = 30;
+
+    pub fn write(shot: u8, first: u16, points: &[i16], buf: &mut [u8]) -> Result<usize, Error> {
+        if points.len() > Self::PER_FRAME {
+            return Err(Error::NoRoom);
+        }
+        let n = 4 + 2 * points.len();
+        let b = buf.get_mut(..n).ok_or(Error::NoRoom)?;
+        b[0] = shot;
+        b[1] = points.len() as u8;
+        b[2..4].copy_from_slice(&first.to_le_bytes());
+        for (i, p) in points.iter().enumerate() {
+            b[4 + 2 * i..6 + 2 * i].copy_from_slice(&p.to_le_bytes());
+        }
+        Ok(n)
+    }
+
+    pub fn read(buf: &'a [u8]) -> Result<Self, Error> {
+        let [shot, n, f0, f1, rest @ ..] = buf else { return Err(Error::Short) };
+        let n = *n as usize;
+        if n > Self::PER_FRAME {
+            return Err(Error::Short);
+        }
+        let raw = rest.get(..2 * n).ok_or(Error::Short)?;
+        Ok(ScopeChunk { shot: *shot, first: u16::from_le_bytes([*f0, *f1]), raw })
+    }
+
+    pub fn len(&self) -> usize {
+        self.raw.len() / 2
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+
+    pub fn points(&self) -> impl Iterator<Item = i16> + 'a {
+        self.raw.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]))
+    }
 }
 
 /// Что за провод под щупом.
@@ -448,12 +620,85 @@ mod tests {
 
     #[test]
     fn node_info_roundtrip() {
-        let i = NodeInfo { proto: PROTO_VERSION, node: node::VOLT, fw: [0, 1, 2], uid: [7; 12] };
+        let i = NodeInfo {
+            proto: PROTO_VERSION,
+            node: 5,
+            fw: [0, 1, 2],
+            uid: [7; 12],
+            kind: node::VOLT,
+            flags: node_flag::ADDR_CONFLICT,
+        };
         let mut b = [0u8; 20];
-        assert_eq!(i.write(&mut b), Ok(17));
+        assert_eq!(i.write(&mut b), Ok(19));
+        assert_eq!(fd_len(NodeInfo::LEN), Some(20));
         assert_eq!(NodeInfo::read(&b), Ok(i));
-        assert_eq!(NodeInfo::read(&b[..16]), Err(Error::Short));
-        assert_eq!(i.write(&mut b[..16]), Err(Error::NoRoom));
+        assert_eq!(NodeInfo::read(&b[..18]), Err(Error::Short));
+        assert_eq!(i.write(&mut b[..18]), Err(Error::NoRoom));
+    }
+
+    #[test]
+    fn twins() {
+        let me = node::VOLT;
+        // чужой ответ, измерение, ответ на поиск с моим адресом - двойник
+        assert!(sent_by(Id::new(Class::Reply, me, 0), me));
+        assert!(sent_by(Id::new(Class::Measure, me, 3), me));
+        assert!(sent_by(Id::new(Class::Discover, me, 5), me));
+        assert!(sent_by(Id::new(Class::Boot, me, 1), me));
+        // команда мне, поиск от мастера, кадры загрузчика - нет
+        assert!(!sent_by(Id::new(Class::Command, me, 0), me));
+        assert!(!sent_by(Id::new(Class::Boot, me, 0), me));
+        assert!(!sent_by(Id::new(Class::Reply, node::CAN_GW, 0), me));
+        for raw in 0..=0xffu16 {
+            if let Some(id) = Id::from_raw(raw) {
+                assert!(!sent_by(id, me), "{raw:#x}");
+            }
+        }
+        assert!(node::assignable(2) && node::assignable(15));
+        assert!(!node::assignable(0) && !node::assignable(node::MASTER) && !node::assignable(16));
+    }
+
+    #[test]
+    fn discover_slots_spread() {
+        // номера кристаллов одной партии различаются в немногих байтах
+        let mut same = 0;
+        let mut uid = [0x31u8, 0, 0x42, 0x50, 0x0d, 0x50, 0x4b, 0x33, 0x20, 0x34, 0x37, 0];
+        let mut prev = discover_slot(&uid);
+        for i in 1..=200u8 {
+            uid[11] = i;
+            uid[0] = i / 7;
+            let s = discover_slot(&uid);
+            assert!(s.0 < 8 && s.1 < 100);
+            same += (s == prev) as u32;
+            prev = s;
+        }
+        assert!(same <= 3, "{same}");
+    }
+
+    #[test]
+    fn scope_roundtrip() {
+        let h = ScopeHead { shot: 7, flags: scope_flag::TRIGGERED, count: 8192, rate_mhz: 2_285_714_000, trig: 2048 };
+        let mut b = [0u8; 64];
+        assert_eq!(h.write(&mut b), Ok(10));
+        assert_eq!(ScopeHead::read(&b), Ok(h));
+
+        let pts: [i16; 30] = core::array::from_fn(|i| i as i16 * 1000 - 15_000);
+        assert_eq!(ScopeChunk::write(7, 8190, &pts, &mut b), Ok(64));
+        let c = ScopeChunk::read(&b).unwrap();
+        assert_eq!((c.shot, c.first, c.len()), (7, 8190, 30));
+        assert!(c.points().eq(pts.iter().copied()));
+        assert_eq!(ScopeChunk::write(7, 0, &[0; 31], &mut b), Err(Error::NoRoom));
+
+        // хвост: 2 точки в кадре 8 байт
+        let n = ScopeChunk::write(1, 30, &[-1, 1], &mut b).unwrap();
+        assert_eq!(fd_len(n), Some(8));
+        let c = ScopeChunk::read(&b[..8]).unwrap();
+        assert!(c.points().eq([-1, 1]));
+        assert_eq!(ScopeChunk::read(&[1, 3, 0, 0, 1, 0]), Err(Error::Short));
+
+        assert_eq!(scope_units(12_345), 1235);
+        assert_eq!(scope_units(-12_344), -1234);
+        assert_eq!(scope_units(-5), -1);
+        assert_eq!(scope_units(4), 0);
     }
 
     #[test]

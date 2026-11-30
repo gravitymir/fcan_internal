@@ -15,6 +15,8 @@
 //!    CAN (покой 2.5 В), LIN (есть break) или K-line (10.4 кбит/с).
 #![cfg_attr(not(test), no_std)]
 
+pub mod scope;
+
 use fcan::{WireKind, WireReport, wire_flag};
 
 /// Сколько фронтов окна разбирается; остальные только считаются.

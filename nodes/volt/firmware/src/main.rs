@@ -1,15 +1,18 @@
 //! Прошивка Volt-Node: вольтметр ±43 В на внутренней шине CAN FD.
 //!
 //! Шина, поиск, команды, постоянное напряжение, распознавание провода по
-//! осциллограмме, светодиод, переход в ПЗУ-загрузчик, ноль во флеше.
+//! осциллограмме, осциллограмма по запросу, светодиод, переход в
+//! ПЗУ-загрузчик, ноль и адрес во флеше, двойник на своём адресе.
 //! Протокол - lib/fw/fcan и docs/PROTOCOL.md.
 #![no_std]
 #![no_main]
 
 mod boot;
+mod settings;
 mod volt;
 
-use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -21,15 +24,27 @@ use embassy_stm32::time::{Hertz, khz};
 use embassy_stm32::timer::low_level::{CountingMode, OutputPolarity};
 use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm, SimplePwmChannels};
 use embassy_stm32::{Peri, bind_interrupts};
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use fcan::{Class, Command, Id, NodeInfo, Reply, Status, WireKind, node, op, volt_flag, wire_flag};
+use fcan::{
+    Class, Command, Id, NodeInfo, Reply, ScopeChunk, ScopeHead, Status, WireKind, node, node_flag, op, scope_flag,
+    volt_flag, wire_flag,
+};
 use {defmt_rtt as _, panic_probe as _};
 
-const ME: u8 = node::VOLT;
-const FW: [u8; 3] = [0, 1, 0];
+/// Вид узла - он же адрес по умолчанию.
+const KIND: u8 = node::VOLT;
+const FW: [u8; 3] = [0, 2, 0];
+
+/// Адрес на шине: по умолчанию `KIND`, мастер меняет командой ADDR (флеш).
+static ADDR: AtomicU8 = AtomicU8::new(KIND);
+
+fn me() -> u8 {
+    ADDR.load(Ordering::Relaxed)
+}
 
 bind_interrupts!(struct Irqs {
     TIM16_FDCAN_IT0 => can::IT0InterruptHandler<FDCAN1>;
@@ -59,11 +74,38 @@ static PERIOD_MS: AtomicU16 = AtomicU16::new(0);
 static MASTER_SEEN_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Молчать до этого момента (мс от старта), команда SILENT; 0 - говорить.
 static SILENT_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+/// Когда последний раз слышали чужой кадр со своим адресом; `u32::MAX` - не слышали.
+static TWIN_SEEN_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Сколько после этого молчать и мигать: мастер успеет развести адреса.
+const TWIN_HOLD_MS: u32 = 10_000;
+/// Узлу пора объявиться (поиск, включение, новый адрес).
+static ANNOUNCE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// По своей инициативе ничего не слать: соседа прошивают по шине.
+/// Запрос осциллограммы.
+#[derive(Clone, Copy)]
+struct ScopeReq {
+    slow: bool,
+    step: usize,
+    count: usize,
+    shot: u8,
+}
+static SCOPE_REQ: Signal<CriticalSectionRawMutex, ScopeReq> = Signal::new();
+/// Снимок ещё уходит; номер последнего снимка. Под мьютексом: у Cortex-M0+
+/// нет атомарных «прочитать и изменить».
+static SCOPE_STATE: Mutex<CriticalSectionRawMutex, Cell<(bool, u8)>> = Mutex::new(Cell::new((false, 0)));
+
+/// На шине двойник: недавно слышали чужой кадр со своим адресом.
+fn twin() -> bool {
+    let seen = TWIN_SEEN_MS.load(Ordering::Relaxed);
+    seen != u32::MAX && now_ms().wrapping_sub(seen) < TWIN_HOLD_MS
+}
+
+/// По своей инициативе ничего не слать: соседа прошивают по шине (SILENT) или
+/// на шине двойник - кадры с одним идентификатором и разными данными
+/// сталкивались бы, пока один из узлов не отвалится от шины.
 fn silent() -> bool {
     let until = SILENT_UNTIL_MS.load(Ordering::Relaxed);
-    until != 0 && (now_ms().wrapping_sub(until) as i32) < 0
+    (until != 0 && (now_ms().wrapping_sub(until) as i32) < 0) || twin()
 }
 
 #[embassy_executor::main]
@@ -73,8 +115,12 @@ async fn main(spawner: Spawner) {
     boot::enter_if_requested();
 
     let p = embassy_stm32::init(clocks());
-    info!("Volt-Node {}.{}.{}", FW[0], FW[1], FW[2]);
-    volt::init(embassy_stm32::flash::Flash::new_blocking(p.FLASH));
+    let s = settings::init(embassy_stm32::flash::Flash::new_blocking(p.FLASH));
+    if let Some(a) = s.addr {
+        ADDR.store(a, Ordering::Relaxed);
+    }
+    volt::init(s.zero_mv);
+    info!("Volt-Node {}.{}.{}, адрес {}", FW[0], FW[1], FW[2], me());
 
     // --- шина: 250 кбит/с арбитраж, 1 Мбит/с данные, BRS - как у ПЗУ-загрузчика
     let mut cfg = can::CanConfigurator::new(p.FDCAN1, p.PD0, p.PD1, Irqs);
@@ -103,9 +149,10 @@ async fn main(spawner: Spawner) {
     spawner.spawn(can_rx(rx).unwrap());
     spawner.spawn(led(pwm.split()).unwrap());
     spawner.spawn(measure(adc, p.PA0.degrade_adc(), p.PA1.degrade_adc(), p.DMA1_CH1).unwrap());
+    spawner.spawn(announcer().unwrap());
 
     // приветствие: узел появился на шине, мастеру не надо ждать опроса
-    send_info(Id::new(Class::Discover, ME, 0)).await;
+    ANNOUNCE.signal(());
 }
 
 /// HSE 8 МГц -> PLL: R 64 МГц ядро, Q 32 МГц FDCAN. Шина тактуется от кварца,
@@ -131,14 +178,29 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
-async fn send_info(id: Id) {
-    let mut o = Out::new(id);
-    o.len = node_info().write(&mut o.data).unwrap_or(0);
-    TX.send(o).await;
+fn node_info() -> NodeInfo {
+    NodeInfo {
+        proto: fcan::PROTO_VERSION,
+        node: me(),
+        fw: FW,
+        uid: embassy_stm32::uid::uid(),
+        kind: KIND,
+        flags: if twin() { node_flag::ADDR_CONFLICT } else { 0 },
+    }
 }
 
-fn node_info() -> NodeInfo {
-    NodeInfo { proto: fcan::PROTO_VERSION, node: ME, fw: FW, uid: embassy_stm32::uid::uid() }
+/// Ответ на поиск - с задержкой и на канале по номеру кристалла: двойник на
+/// том же адресе отвечает в другое время или с другим идентификатором.
+#[embassy_executor::task]
+async fn announcer() {
+    let (channel, delay_ms) = fcan::discover_slot(&embassy_stm32::uid::uid());
+    loop {
+        ANNOUNCE.wait().await;
+        Timer::after_millis(delay_ms as u64).await;
+        let mut o = Out::new(Id::new(Class::Discover, me(), channel));
+        o.len = node_info().write(&mut o.data).unwrap_or(0);
+        TX.send(o).await;
+    }
 }
 
 #[embassy_executor::task]
@@ -171,20 +233,28 @@ async fn can_rx(mut rx: CanRx<'static>) {
         let n = (frame.header().len() as usize).min(frame.data().len());
         let data = &frame.data()[..n];
 
-        if fcan::is_boot_request(id, ME, data) {
+        let me = me();
+        if fcan::sent_by(id, me) {
+            if !twin() {
+                warn!("на адресе {} ещё один узел", me);
+            }
+            TWIN_SEEN_MS.store(now_ms(), Ordering::Relaxed);
+            continue;
+        }
+        if fcan::is_boot_request(id, me, data) {
             info!("в загрузчик");
-            let mut o = Out::new(Id::new(Class::Boot, ME, 1));
+            let mut o = Out::new(Id::new(Class::Boot, me, 1));
             o.data[..4].copy_from_slice(&fcan::BOOT_MAGIC);
             o.len = 4;
             TX.send(o).await;
             Timer::after(Duration::from_millis(20)).await; // подтверждение успевает уйти
             boot::request_and_reset();
         }
-        if !id.is_for(ME) {
+        if !id.is_for(me) {
             continue;
         }
         match id.class {
-            Class::Discover => send_info(Id::new(Class::Discover, ME, 0)).await,
+            Class::Discover => ANNOUNCE.signal(()),
             // только канал 0: ПЗУ-загрузчик соседа во время прошивки шлёт кадры с
             // идентификаторами 0x00-0x92, и 0x92 - это «узел 2, канал 2» (PROTOCOL.md).
             // Адрес 0 - всем (SILENT); 0x80 среди кодов загрузчика нет.
@@ -220,6 +290,24 @@ async fn command(cmd: Command<'_>) {
             }
             _ => (Status::BadArgs, 0),
         },
+        op::ADDR => {
+            let (Some(uid), Some(&a)) = (cmd.args.get(..12), cmd.args.get(12)) else {
+                return reply(cmd, Status::BadArgs, &[]).await;
+            };
+            if uid != embassy_stm32::uid::uid() {
+                return; // не мне - молчу, ответят все остальные иначе
+            }
+            if !node::assignable(a) {
+                return reply(cmd, Status::BadArgs, &[]).await;
+            }
+            ADDR.store(a, Ordering::Relaxed);
+            TWIN_SEEN_MS.store(u32::MAX, Ordering::Relaxed);
+            info!("новый адрес {}", a);
+            buf[0] = settings::update(|s| s.addr = Some(a)) as u8;
+            reply(cmd, Status::Ok, &buf[..1]).await;
+            ANNOUNCE.signal(());
+            return;
+        }
         op::RESET => {
             reply(cmd, Status::Ok, &[]).await;
             Timer::after(Duration::from_millis(20)).await;
@@ -238,13 +326,41 @@ async fn command(cmd: Command<'_>) {
             (Status::Ok, 1)
         }
         op::VOLT_WIRE => (Status::Ok, volt::wire().write(&mut buf).unwrap_or(0)),
+        op::VOLT_SCOPE => match cmd.args {
+            [mode @ (0 | 1), s0, s1, c0, c1, ..] => {
+                let step = u16::from_le_bytes([*s0, *s1]) as usize;
+                let count = u16::from_le_bytes([*c0, *c1]) as usize;
+                if step == 0 || count == 0 || count * step > fcan::SCOPE_WINDOW {
+                    (Status::BadArgs, 0)
+                } else {
+                    let shot = SCOPE_STATE.lock(|c| {
+                        let (busy, last) = c.get();
+                        if busy {
+                            return None;
+                        }
+                        let shot = last.wrapping_add(1);
+                        c.set((true, shot));
+                        Some(shot)
+                    });
+                    match shot {
+                        Some(shot) => {
+                            SCOPE_REQ.signal(ScopeReq { slow: *mode == 1, step, count, shot });
+                            buf[0] = shot;
+                            (Status::Ok, 1)
+                        }
+                        None => (Status::Busy, 0),
+                    }
+                }
+            }
+            _ => (Status::BadArgs, 0),
+        },
         _ => (Status::UnknownOp, 0),
     };
     reply(cmd, status, &buf[..n]).await;
 }
 
 async fn reply(cmd: Command<'_>, status: Status, data: &[u8]) {
-    let mut o = Out::new(Id::new(Class::Reply, ME, 0));
+    let mut o = Out::new(Id::new(Class::Reply, me(), 0));
     let r = Reply { op: cmd.op, seq: cmd.seq, status: status as u8, data };
     o.len = r.write(&mut o.data).unwrap_or(0);
     TX.send(o).await;
@@ -286,9 +402,19 @@ async fn measure(mut adc: Adc<'static, ADC1>, mut out: Ch, mut vref: Ch, mut dma
         seq = seq.wrapping_add(1);
         let period = PERIOD_MS.load(Ordering::Relaxed);
 
+        if let Some(r) = SCOPE_REQ.try_take() {
+            let scale = volt::Scale::new(s_ref, N, vint);
+            let (st, fs) = if r.slow { (SampleTime::CYCLES160_5, FS_SLOW) } else { (SampleTime::CYCLES1_5, FS_FAST) };
+            adc.read(dma.reborrow(), Irqs, [(&mut out, st)].into_iter(), &mut buf).await;
+            send_scope(&buf, scale, fs, r).await;
+            SCOPE_STATE.lock(|c| c.set((false, r.shot)));
+            // пока снимок уходил (до 0.3 с), тики копились - не догонять их пачкой
+            ticker.reset();
+        }
+
         if period != 0 && !silent() && last_sent.elapsed() >= Duration::from_millis(period as u64) {
             last_sent = Instant::now();
-            let mut o = Out::new(Id::new(Class::Measure, ME, fcan::volt_ch::DC));
+            let mut o = Out::new(Id::new(Class::Measure, me(), fcan::volt_ch::DC));
             o.len = s.write(&mut o.data).unwrap_or(0);
             // очередь полна - шина стоит; измерение не ждёт её, пропускаем
             let _ = TX.try_send(o);
@@ -312,7 +438,7 @@ async fn measure(mut adc: Adc<'static, ADC1>, mut out: Ch, mut vref: Ch, mut dma
             last_kind = w.kind;
             info!("провод: {} {} мВ {}", w.kind, w.mean_mv, w.rate);
             if period != 0 && !silent() {
-                let mut o = Out::new(Id::new(Class::Measure, ME, fcan::volt_ch::WIRE));
+                let mut o = Out::new(Id::new(Class::Measure, me(), fcan::volt_ch::WIRE));
                 o.len = w.write(&mut o.data).unwrap_or(0);
                 let _ = TX.try_send(o);
             }
@@ -320,8 +446,47 @@ async fn measure(mut adc: Adc<'static, ADC1>, mut out: Ch, mut vref: Ch, mut dma
     }
 }
 
+/// Осциллограмма на шину: заголовок, затем куски по 30 точек. Очередь на шину
+/// ждём - снимок просили, его терять нельзя (8192 точки - 274 кадра, ~0.3 с).
+async fn send_scope(buf: &[u16], scale: volt::Scale, fs: u32, r: ScopeReq) {
+    let span = r.count * r.step;
+    let mv = |x: u16| scale.mv(x);
+    let (start, trig, mut flags) = match wire::scope::trigger(buf, mv, span) {
+        Some((s, t)) => (s, t / r.step, scope_flag::TRIGGERED),
+        None => (0, 0, 0),
+    };
+    if buf[start..start + span].iter().any(|&x| volt::over(x)) {
+        flags |= scope_flag::OVER;
+    }
+    let head = ScopeHead {
+        shot: r.shot,
+        flags,
+        count: r.count as u16,
+        rate_mhz: (fs as u64 * 1000 / r.step as u64) as u32,
+        trig: trig as u16,
+    };
+    let mut o = Out::new(Id::new(Class::Measure, me(), fcan::volt_ch::SCOPE_HEAD));
+    o.len = head.write(&mut o.data).unwrap_or(0);
+    TX.send(o).await;
+
+    let mut pts = wire::scope::points(buf, mv, start, r.step, r.count);
+    let mut first = 0usize;
+    while first < r.count {
+        let mut chunk = [0i16; ScopeChunk::PER_FRAME];
+        let n = (r.count - first).min(ScopeChunk::PER_FRAME);
+        for p in chunk.iter_mut().take(n) {
+            *p = pts.next().unwrap_or(0);
+        }
+        let mut o = Out::new(Id::new(Class::Measure, me(), fcan::volt_ch::SCOPE_DATA));
+        o.len = ScopeChunk::write(r.shot, first as u16, &chunk[..n], &mut o.data).unwrap_or(0);
+        TX.send(o).await;
+        first += n;
+    }
+}
+
 /// Светодиод: зелёный медленно мигает - мастер на связи; жёлтый - мастера не
-/// слышно дольше 3 с; цвет от мастера - пока он его не снимет (0, 0, 0).
+/// слышно дольше 3 с; красный с синим попеременно - на шине двойник с тем же
+/// адресом; цвет от мастера - пока он его не снимет (0, 0, 0).
 #[embassy_executor::task]
 async fn led(ch: SimplePwmChannels<'static, TIM3>) {
     let SimplePwmChannels { ch1: mut r, ch2: mut g, ch3: mut b, .. } = ch;
@@ -339,6 +504,7 @@ async fn led(ch: SimplePwmChannels<'static, TIM3>) {
         let online = seen != u32::MAX && now_ms().wrapping_sub(seen) < 3000;
         let (cr, cg, cb) = match forced {
             Some(c) => c,
+            None if twin() => if phase { (80, 0, 0) } else { (0, 0, 60) },
             None if online => (0, if phase { 40 } else { 4 }, 0),
             None => (if phase { 60 } else { 0 }, if phase { 30 } else { 0 }, 0),
         };

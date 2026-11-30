@@ -6,10 +6,8 @@
 //! Шкала АЦП - VDDA, а это +3V3 от LDO с допуском в проценты, поэтому VDDA
 //! меряется по внутренней опоре VREFINT с заводской калибровкой.
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-
-use embassy_stm32::flash::{Blocking, Flash};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -30,7 +28,7 @@ static LATEST: Mutex<CriticalSectionRawMutex, Cell<VoltSample>> =
 /// Показание до вычитания нуля, мВ - его и запоминает `set_zero`.
 static RAW_MV: AtomicI32 = AtomicI32::new(0);
 /// Смещение нуля, мВ (LMV358 до 7 мВ на выходе - до 0.18 В на входе). Хранится
-/// в последней странице флеша (`SETTINGS`) и читается при старте.
+/// в последней странице флеша (`settings`) и читается при старте.
 static ZERO_MV: AtomicI32 = AtomicI32::new(0);
 static ZERO_SET: AtomicBool = AtomicBool::new(false);
 static WIRE: Mutex<CriticalSectionRawMutex, Cell<WireReport>> = Mutex::new(Cell::new(WireReport {
@@ -70,43 +68,17 @@ impl Scale {
     }
 }
 
-/// Последняя страница флеша - настройки узла; memory.x её прошивке не отдаёт.
-const SETTINGS: u32 = 0x1_F800;
-const FLASH_BASE: u32 = 0x0800_0000;
-const PAGE: u32 = 2048;
-/// Запись нуля: метка, ноль, его инверсия (страница стёрта не до конца или
-/// запись оборвалась - не совпадёт), версия формата. 16 байт - два двойных слова.
-const ZERO_TAG: u32 = u32::from_le_bytes(*b"ZERO");
-const ZERO_FORMAT: u32 = 1;
-
-static FLASH: Mutex<CriticalSectionRawMutex, RefCell<Option<Flash<'static, Blocking>>>> = Mutex::new(RefCell::new(None));
-
-/// При старте: отдать флеш и прочитать сохранённый ноль.
-pub fn init(flash: Flash<'static, Blocking>) {
-    let mut w = [0u32; 4];
-    for (i, v) in w.iter_mut().enumerate() {
-        // флеш отображён в память - читаем прямо
-        *v = unsafe { core::ptr::read_volatile((FLASH_BASE + SETTINGS + 4 * i as u32) as *const u32) };
-    }
-    if w[0] == ZERO_TAG && w[1] == !w[2] && w[3] == ZERO_FORMAT {
-        ZERO_MV.store(w[1] as i32, Ordering::Relaxed);
+/// При старте: ноль из настроек.
+pub fn init(zero_mv: Option<i32>) {
+    if let Some(z) = zero_mv {
+        ZERO_MV.store(z, Ordering::Relaxed);
         ZERO_SET.store(true, Ordering::Relaxed);
     }
-    FLASH.lock(|f| *f.borrow_mut() = Some(flash));
 }
 
-/// Стереть страницу и записать ноль. Пока стирается (~22 мс) ядро стоит:
-/// код тоже во флеше, а банк у G0B1CB один.
-fn save_zero(mv: i32) -> bool {
-    let mut rec = [0u8; 16];
-    for (i, v) in [ZERO_TAG, mv as u32, !(mv as u32), ZERO_FORMAT].iter().enumerate() {
-        rec[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
-    }
-    FLASH.lock(|f| {
-        let mut f = f.borrow_mut();
-        let Some(f) = f.as_mut() else { return false };
-        f.blocking_erase(SETTINGS, SETTINGS + PAGE).is_ok() && f.blocking_write(SETTINGS, &rec).is_ok()
-    })
+/// Отсчёт у края шкалы - выход усилителя упёрся, показание неверно.
+pub fn over(raw: u16) -> bool {
+    (raw as u32) < RAIL_MARGIN || raw as u32 > FULL as u32 - RAIL_MARGIN
 }
 
 pub fn set_wire(w: WireReport) {
@@ -135,8 +107,7 @@ pub fn update(seq: u8, sum_out: u32, sum_ref: u32, n: u32, vrefint: u16) -> Volt
     RAW_MV.store(raw, Ordering::Relaxed);
 
     let mut flags = 0;
-    let avg_out = sum_out / n.max(1);
-    if avg_out < RAIL_MARGIN || avg_out > FULL as u32 - RAIL_MARGIN {
+    if over((sum_out / n.max(1)) as u16) {
         flags |= volt_flag::OVER;
     }
     if !ZERO_SET.load(Ordering::Relaxed) {
@@ -162,5 +133,5 @@ pub fn set_zero() -> bool {
     let mv = RAW_MV.load(Ordering::Relaxed);
     ZERO_MV.store(mv, Ordering::Relaxed);
     ZERO_SET.store(true, Ordering::Relaxed);
-    save_zero(mv)
+    crate::settings::update(|s| s.zero_mv = Some(mv))
 }
