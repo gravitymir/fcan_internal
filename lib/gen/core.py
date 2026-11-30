@@ -104,6 +104,20 @@ MCU_PINS = {
 # Цепи, которые узел может брать у ядра. Всё остальное - внутреннее дело ядра.
 PUBLIC_NETS = {"+3V3", "+5V", "GND"}
 
+# Сервисные цепи: через них свой процессор узла (ESP32 и т.п.) прошивает МК
+# ядра ПЗУ-загрузчиком по USART2 - сброс, BOOT0, приём и передача. Брать их
+# можно, но только так, чтобы узел не мешал ядру, кнопкам и отладчику на J5:
+# цепь -> (что к ней можно подключить, проверка). docs/CORE.md, «Сервисные цепи».
+SERVICE_NETS = {
+    "NRST": "только сток N-MOSFET: сброс узел только притягивает к земле, "
+            "кнопка RESET и отладчик остаются в силе",
+    "SWCLK": "только резистор от 1 кОм: это и BOOT0, и SWCLK отладчика - "
+             "выход узла их не пережмёт и не сгорит",
+    "UART_RX": "только резистор от 1 кОм: вход МК, и туда же может смотреть "
+               "переходник на J5",
+    "UART_TX": "любой вход узла: это выход МК",
+}
+
 # Таблица ядра: ref -> (символ, значение, посадочное место, {вывод: цепь},
 # место на схеме). U1 здесь без выводов: они собираются в add() из MCU_PINS
 # и выводов узла.
@@ -202,7 +216,7 @@ def _private_nets():
         if pins:
             nets.update(pins.values())
     nets.update({"VBUS", "CC1", "CC2", "USB_DP", "USB_DM"})
-    return nets - PUBLIC_NETS
+    return nets - PUBLIC_NETS - set(SERVICE_NETS)
 
 
 PRIVATE_NETS = _private_nets()
@@ -241,7 +255,8 @@ def add(d, mcu=None):
     busy = sorted(set(mcu) & set(MCU_PINS), key=int)
     if busy:
         raise ValueError("выводы МК %s заняты ядром (docs/CORE.md)" % busy)
-    bad = sorted(set(mcu.values()) & PRIVATE_NETS)
+    # сервисные цепи - для процессора узла, не для выводов самого МК
+    bad = sorted(set(mcu.values()) & (PRIVATE_NETS | set(SERVICE_NETS)))
     if bad:
         raise ValueError("цепи %s принадлежат ядру, узлу их брать нельзя" % bad)
     shield = [p.number for p in kigen.get_symbol(USBC_LIBID).pins if p.name == "SHIELD"][0]
@@ -260,9 +275,38 @@ def add(d, mcu=None):
                          at=(555, 40 + 22 * i)))
 
 
+def _ohms(value):
+    """'1k', '4k7', '10R', '470', '1M' -> Ом; не разобрать - None."""
+    v = value.strip().upper().replace("Ω", "").replace("OHM", "")
+    for suf, k in (("R", 1), ("K", 1e3), ("M", 1e6)):
+        if suf in v:
+            a, _, b = v.partition(suf)
+            try:
+                return float((a or "0") + "." + (b or "0")) * k
+            except ValueError:
+                return None
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+def _service_ok(p, pin, net):
+    """Деталь узла на сервисной цепи подключена по правилам SERVICE_NETS."""
+    if net == "UART_TX":
+        return True
+    name = p.sym.pindict[pin].name
+    if net == "NRST":
+        nmos = p.libid.startswith("Transistor_FET:") or p.libid.startswith("Device:Q_NMOS")
+        return nmos and name == "D"
+    # SWCLK, UART_RX
+    ohms = _ohms(p.value)
+    return p.libid in ("Device:R", "Device:R_Small") and ohms is not None and ohms >= 1000
+
+
 def check(d):
     """Детали узла не должны трогать ядро: ни его позиционные обозначения,
-    ни его внутренние цепи."""
+    ни его внутренние цепи; сервисные цепи - только по правилам SERVICE_NETS."""
     errs = []
     seen = set()
     for p in d.parts:
@@ -274,6 +318,9 @@ def check(d):
         bad = sorted(set(p.nets.values()) & PRIVATE_NETS)
         if bad:
             errs.append("%s: подключена к цепям ядра %s" % (p.ref, bad))
+        for pin, net in sorted(p.nets.items()):
+            if net in SERVICE_NETS and not _service_ok(p, pin, net):
+                errs.append("%s.%s на %s: %s" % (p.ref, pin, net, SERVICE_NETS[net]))
     for ref in REFS:
         if ref not in seen:
             errs.append("%s: деталь ядра не добавлена (core.add)" % ref)
