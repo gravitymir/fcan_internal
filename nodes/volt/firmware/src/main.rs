@@ -1,8 +1,8 @@
 //! Прошивка Volt-Node: вольтметр ±43 В на внутренней шине CAN FD.
 //!
-//! Первая версия - каркас: шина, поиск, команды, постоянное напряжение,
-//! светодиод, переход в ПЗУ-загрузчик. Распознавание провода по осциллограмме -
-//! следующим шагом. Протокол - lib/fw/fcan и docs/PROTOCOL.md.
+//! Шина, поиск, команды, постоянное напряжение, распознавание провода по
+//! осциллограмме, светодиод, переход в ПЗУ-загрузчик, ноль во флеше.
+//! Протокол - lib/fw/fcan и docs/PROTOCOL.md.
 #![no_std]
 #![no_main]
 
@@ -57,6 +57,14 @@ static LED_CMD: Signal<CriticalSectionRawMutex, (u8, u8, u8)> = Signal::new();
 static PERIOD_MS: AtomicU16 = AtomicU16::new(0);
 /// Когда последний раз слышали мастера (мс от старта), для цвета светодиода.
 static MASTER_SEEN_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Молчать до этого момента (мс от старта), команда SILENT; 0 - говорить.
+static SILENT_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+
+/// По своей инициативе ничего не слать: соседа прошивают по шине.
+fn silent() -> bool {
+    let until = SILENT_UNTIL_MS.load(Ordering::Relaxed);
+    until != 0 && (now_ms().wrapping_sub(until) as i32) < 0
+}
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -66,6 +74,7 @@ async fn main(spawner: Spawner) {
 
     let p = embassy_stm32::init(clocks());
     info!("Volt-Node {}.{}.{}", FW[0], FW[1], FW[2]);
+    volt::init(embassy_stm32::flash::Flash::new_blocking(p.FLASH));
 
     // --- шина: 250 кбит/с арбитраж, 1 Мбит/с данные, BRS - как у ПЗУ-загрузчика
     let mut cfg = can::CanConfigurator::new(p.FDCAN1, p.PD0, p.PD1, Irqs);
@@ -177,8 +186,9 @@ async fn can_rx(mut rx: CanRx<'static>) {
         match id.class {
             Class::Discover => send_info(Id::new(Class::Discover, ME, 0)).await,
             // только канал 0: ПЗУ-загрузчик соседа во время прошивки шлёт кадры с
-            // идентификаторами 0x00-0x92, и 0x92 - это «узел 2, канал 2» (PROTOCOL.md)
-            Class::Command if id.node == ME && id.channel == 0 => {
+            // идентификаторами 0x00-0x92, и 0x92 - это «узел 2, канал 2» (PROTOCOL.md).
+            // Адрес 0 - всем (SILENT); 0x80 среди кодов загрузчика нет.
+            Class::Command if id.channel == 0 => {
                 MASTER_SEEN_MS.store(now_ms(), Ordering::Relaxed);
                 if let Ok(cmd) = Command::read(data) {
                     command(cmd).await;
@@ -201,6 +211,15 @@ async fn command(cmd: Command<'_>) {
             }
             _ => (Status::BadArgs, 0),
         },
+        op::SILENT => match cmd.args {
+            [lo, hi, ..] => {
+                let s = u16::from_le_bytes([*lo, *hi]) as u32;
+                // 0 в SILENT_UNTIL_MS значит «говорить» - его и обходим
+                SILENT_UNTIL_MS.store(if s == 0 { 0 } else { now_ms().wrapping_add(s * 1000) | 1 }, Ordering::Relaxed);
+                (Status::Ok, 0)
+            }
+            _ => (Status::BadArgs, 0),
+        },
         op::RESET => {
             reply(cmd, Status::Ok, &[]).await;
             Timer::after(Duration::from_millis(20)).await;
@@ -215,8 +234,8 @@ async fn command(cmd: Command<'_>) {
         },
         op::VOLT_READ => (Status::Ok, volt::latest().write(&mut buf).unwrap_or(0)),
         op::VOLT_ZERO => {
-            volt::set_zero();
-            (Status::Ok, 0)
+            buf[0] = volt::set_zero() as u8;
+            (Status::Ok, 1)
         }
         op::VOLT_WIRE => (Status::Ok, volt::wire().write(&mut buf).unwrap_or(0)),
         _ => (Status::UnknownOp, 0),
@@ -267,7 +286,7 @@ async fn measure(mut adc: Adc<'static, ADC1>, mut out: Ch, mut vref: Ch, mut dma
         seq = seq.wrapping_add(1);
         let period = PERIOD_MS.load(Ordering::Relaxed);
 
-        if period != 0 && last_sent.elapsed() >= Duration::from_millis(period as u64) {
+        if period != 0 && !silent() && last_sent.elapsed() >= Duration::from_millis(period as u64) {
             last_sent = Instant::now();
             let mut o = Out::new(Id::new(Class::Measure, ME, fcan::volt_ch::DC));
             o.len = s.write(&mut o.data).unwrap_or(0);
@@ -292,7 +311,7 @@ async fn measure(mut adc: Adc<'static, ADC1>, mut out: Ch, mut vref: Ch, mut dma
         if w.kind != last_kind {
             last_kind = w.kind;
             info!("провод: {} {} мВ {}", w.kind, w.mean_mv, w.rate);
-            if period != 0 {
+            if period != 0 && !silent() {
                 let mut o = Out::new(Id::new(Class::Measure, ME, fcan::volt_ch::WIRE));
                 o.len = w.write(&mut o.data).unwrap_or(0);
                 let _ = TX.try_send(o);
