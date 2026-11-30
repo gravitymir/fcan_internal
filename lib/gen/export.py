@@ -49,14 +49,21 @@ CPLHDR = {"Ref": "Designator", "PosX": "Mid X", "PosY": "Mid Y",
 ROT_FIX = {
     "LQFP-144": -90.0,  # их пад 1 в просмотрщике вставал в левый нижний угол
     "LQFP-64": -90.0,   # то же семейство корпусов
+    "LQFP-48": -90.0,   # Volt-Node (STM32G0B1, C2847904), jlc_check: без поправки их пад 13
+                        # вставал на место нашего 1 - корпус повёрнут на 90, все пады на падах
     "SOT-23-8": 180.0,  # заказ CAN-Unit: пад 1 вставал в противоположный угол
     "VSON-8": -90.0,    # заказ LIN-Unit: их точка пина 1 вставала в правый нижний угол
     "SOIC-8": -90.0,    # заказ Volt-Unit: корпус лежал ножками поперёк наших падов
+    "SOT-23-6": -90.0,  # Volt-Node (USBLC6-2SC6, C7519), jlc_check. Раньше ключа
+                        # "SOT-23", который даёт 180 - тот промахивался на 90
     "SOT-23-5": -90.0,  # заказ Voice-Unit (TLV75733): корпус лежал боком к падам. Ключ
                         # раньше "SOT-23", иначе подстрока "SOT-23" даст 180
     "SOT-23": 180.0,    # заказ Volt-Unit (BAT54S): 2-падовая сторона менялась с 1-падовой
     "TQFN-16": -90.0,   # заказ Voice-Unit (MAX98357A): их пин 1 вставал в соседний угол
     "ICS-43434": -90.0,  # заказ Voice-Unit: вертикальный корпус 2.65x3.5 ложился горизонтально
+    "JST_PH_S2B": 180.0,  # Volt-Node, щупы (C173752), jlc_check: у EasyEDA вывод 1 справа и корпус
+                          # с другой стороны выводов - без поправки окно смотрело бы внутрь платы.
+                          # 4-выводной S4B (C157926) нарисован как в KiCad, ему поправка не нужна
     "JST_PH_B": 180.0,   # заказ Voice-Unit: у JLCPCB (C131334) корпус и нумерация выводов
                          # нарисованы развёрнутыми на 180 относительно KiCad
     "SO-PowerPAD-8": -90.0,  # PSU-Unit (TPS54360B, C2687968): по jlc_check выводы у EasyEDA
@@ -105,6 +112,16 @@ def body_centers(pcb):
     return out
 
 
+# Поправка по номиналу - сильнее, чем по корпусу: один и тот же футпринт KiCad
+# у разных деталей JLCPCB нарисован по-разному (EasyEDA-футпринт - свой у детали).
+ROT_FIX_VALUE = {
+    "AP2210K-3.3": 180.0,  # Volt-Node (C176959), jlc_check: правило SOT-23-5 (-90, оно
+                           # с TLV75733) клало корпус боком; верно 180
+    "LED yellow": 180.0,   # Volt-Node (KT-0805Y, C2296), jlc_check: без поправки
+                           # катод и анод менялись местами
+}
+
+
 def jlc_cpl(path, centers=None):
     import csv
     with open(path, newline="") as f:
@@ -131,7 +148,10 @@ def jlc_cpl(path, centers=None):
         # собран по CPL без поправки - JLCPCB подогнал при DFM). Оборот не трогаем.
         if il is not None and r[il].lower().startswith("b"):
             continue
-        if ip is not None:
+        iv = rows[0].index("Val") if "Val" in rows[0] else None
+        if iv is not None and r[iv] in ROT_FIX_VALUE:
+            fix = ROT_FIX_VALUE[r[iv]]
+        elif ip is not None:
             for key, ang in ROT_FIX.items():
                 if key in r[ip]:
                     fix = ang
@@ -149,6 +169,13 @@ def main(out):
     out = os.path.abspath(out)              # kicad-cli путается в относительных путях
     name = os.path.basename(out)
     pcb = os.path.join(out, name + ".kicad_pcb")
+    if not os.path.exists(pcb):
+        # узлы лежат в nodes/<узел>/hardware: имя папки с платой не совпадает,
+        # берём единственную плату в папке
+        found = glob.glob(os.path.join(out, "*.kicad_pcb"))
+        if len(found) == 1:
+            pcb = found[0]
+            name = os.path.splitext(os.path.basename(pcb))[0]
     sch = os.path.join(out, name + ".kicad_sch")
     gerb = os.path.join(out, "gerbers")
     if not os.path.exists(pcb):

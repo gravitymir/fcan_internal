@@ -5,3 +5,4 @@ __pycache__/
 _easyeda_cache/
 .history/
 *.lck
+*.routes.rejected.json

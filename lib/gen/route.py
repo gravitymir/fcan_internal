@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Автотрассировка платы через kroute.
 
-    route.py <плата.kicad_pcb> [секунд]
+    route.py <плата.kicad_pcb> [секунд] [--accept-partial]
 
 Плату делает build.py, этот скрипт её только разводит: kroute прокладывает
 дорожки на копии платы и сохраняет новую медь в <плата>.routes.json рядом
@@ -63,11 +63,17 @@ def apply(pcb):
 
 
 def main():
-    pcb = os.path.abspath(sys.argv[1])
-    secs = sys.argv[2] if len(sys.argv) > 2 else "120"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    accept_partial = "--accept-partial" in sys.argv
+    pcb = os.path.abspath(args[0])
+    secs = args[1] if len(args) > 1 else "120"
     routes = routes_path(pcb)
     png = os.path.splitext(pcb)[0] + ".routes.png"
+    # kroute пишет трассы во временную папку; на место они встают, только если
+    # разводка полная и чистая - иначе остаются старые (см. accept ниже)
     with tempfile.TemporaryDirectory() as tmp:
+        new_routes = os.path.join(tmp, "routes.json")
+        new_png = os.path.join(tmp, "routes.png")
         # копия платы с проектом и правилами: kroute и его DRC видят те же классы
         base = os.path.splitext(pcb)[0]
         for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
@@ -75,15 +81,49 @@ def main():
                 shutil.copy(base + ext, os.path.join(tmp, "board" + ext))
         cmd = [kroute(), "route", os.path.join(tmp, "board.kicad_pcb"), "--strip", "--drc",
                "-c", config(pcb), "-t", secs, "-o", os.path.join(tmp, "routed.kicad_pcb"),
-               "--emit", routes, "--png", png]
+               "--emit", new_routes, "--png", new_png]
         print(" ".join(cmd))
         r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    try:
-        d = json.loads(r.stdout)
-    except ValueError:
-        sys.exit("kroute: %s" % (r.stdout.strip() or r.stderr.strip())[-1500:])
-    if d.get("status") == "error":
-        sys.exit("kroute: %s" % d.get("error"))
+        try:
+            d = json.loads(r.stdout)
+        except ValueError:
+            sys.exit("kroute: %s" % (r.stdout.strip() or r.stderr.strip())[-1500:])
+        if d.get("status") == "error":
+            sys.exit("kroute: %s" % d.get("error"))
+        report(d)
+        # Принимаем только полную разводку без нарушений. "partial" у kroute - это,
+        # например, висячий огрызок дорожки (track_dangling): KiCad DRC считает его
+        # лишь предупреждением, и без этой проверки он ушёл бы в плату молча.
+        drc = d.get("drc", {})
+        bad = []
+        if d.get("status") != "complete":
+            bad.append("статус %s" % d.get("status"))
+        if d.get("nets_unrouted"):
+            bad.append("не разведено цепей: %d" % d["nets_unrouted"])
+        if drc.get("routing_violations"):
+            bad.append("нарушений трассировки: %d" % drc["routing_violations"])
+        if drc.get("unconnected"):
+            bad.append("несоединённых: %d" % drc["unconnected"])
+        if bad and not accept_partial:
+            keep = os.path.splitext(pcb)[0] + ".routes.rejected.json"
+            if os.path.exists(new_routes):
+                shutil.copy(new_routes, keep)
+            sys.exit("РАЗВОДКА НЕ ПРИНЯТА (%s).\n%s остался прежним; отвергнутые трассы - %s.\n"
+                     "Перезапустить, переставить детали или принять как есть: --accept-partial"
+                     % ("; ".join(bad), os.path.basename(routes), os.path.basename(keep)))
+        shutil.copy(new_routes, routes)
+        stale = os.path.splitext(pcb)[0] + ".routes.rejected.json"
+        if os.path.exists(stale):
+            os.remove(stale)
+        if os.path.exists(new_png):
+            shutil.copy(new_png, png)
+    print("трассы ->", routes)
+    print("картинка ->", png)
+    if r.returncode != 0 and not (bad and accept_partial):
+        sys.exit(r.returncode)
+
+
+def report(d):
     st, drc = d["stats"], d.get("drc", {})
     print("%s: разведено %d цепей, не разведено %d, via %d, %.0f мм, %.1f с"
           % (d["status"], d["nets_routed"], d["nets_unrouted"], st["vias"], st["length_mm"], st["time_s"]))
@@ -95,10 +135,8 @@ def main():
     for n in d["notes"]:
         print("  заметка:", n)
     print("  DRC: нарушений трассировки %s, несоединённых %s" % (drc.get("routing_violations"), drc.get("unconnected")))
-    print("трассы ->", routes)
-    print("картинка ->", png)
-    if r.returncode != 0:
-        sys.exit(r.returncode)
+    for v in drc.get("routing_details", []):
+        print("  НАРУШЕНИЕ %s: %s" % (v.get("type"), "; ".join(i.get("text", "") for i in v.get("items", []))))
 
 
 if __name__ == "__main__":

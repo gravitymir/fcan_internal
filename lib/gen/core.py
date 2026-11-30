@@ -3,7 +3,7 @@
 Ядро - это всё, что одинаково на каждом узле: STM32G0B1 с кварцем, трансивер
 TCAN332G, две колодки шины с терминатором, питание 5 В -> 3.3 В через диодное
 ИЛИ и AP2210K, USB-C для DFU с ESD-защитой, кнопки RESET/BOOT, отладочная гребёнка
-(SWD + NRST + UART), светодиод состояния.
+(SWD + NRST + UART), RGB-светодиод состояния и светодиод активности шины.
 Узел (вольтметр, шлюз, LIN...) добавляет к ядру только свою часть.
 
 Здесь одна таблица PARTS, и из неё берётся всё: схема, цепи платы, значения,
@@ -42,6 +42,8 @@ SOT236 = ("Package_TO_SOT_SMD", "SOT-23-6")
 XTAL = ("Crystal", "Crystal_SMD_5032-2Pin_5.0x3.2mm")
 SMA = ("Diode_SMD", "D_SMA")
 LED0805 = ("LED_SMD", "LED_0805_2012Metric")
+# своего футпринта в KiCad нет - lib/gen/footprints/fcan_extra.pretty
+RGB1615 = ("fcan_extra", "LED_RGB_Xinglight_XL-1615RGBC")
 SWFP = ("Button_Switch_SMD", "SW_SPST_SKQG_WithoutStem")
 USBCFP = ("Connector_USB", "USB_C_Receptacle_HRO_TYPE-C-31-M-12")
 PHFP = ("Connector_JST", "JST_PH_S4B-PH-K_1x04_P2.00mm_Horizontal")
@@ -79,7 +81,6 @@ USBC_LIBID = "Connector:USB_C_Receptacle_USB2.0_16P"
 #               при пустой флеш-памяти G0 уходит в загрузчик сам.
 #   PF2       - NRST.
 MCU_PINS = {
-    "1": "LED_K",        # PC13 - светодиод состояния
     "4": "+3V3",         # VBAT
     "5": "+3V3",         # VREF+
     "6": "+3V3",         # VDD
@@ -89,6 +90,9 @@ MCU_PINS = {
     "10": "NRST",        # PF2
     "13": "UART_TX",     # PA2 - USART2 TX, консоль отладки
     "14": "UART_RX",     # PA3 - USART2 RX
+    "17": "LED_R",       # PA6 - TIM3_CH1 (AF1): RGB, красный
+    "18": "LED_G",       # PA7 - TIM3_CH2 (AF1): RGB, зелёный
+    "19": "LED_B",       # PB0 - TIM3_CH3 (AF1): RGB, синий
     "33": "USB_DM",      # PA9/PA11 - нужен ремап
     "34": "USB_DP",      # PA10/PA12 - нужен ремап
     "35": "SWDIO",       # PA13
@@ -128,9 +132,21 @@ PARTS = {
            {"1": "+3V3", "2": "SWDIO", "3": "SWCLK", "4": "GND",
             "5": "NRST", "6": "UART_TX", "7": "UART_RX"}, (190, 205)),
 
-    # --- светодиод состояния
-    "R12": ("Device:R", "1k", R0402, {"1": "+3V3", "2": "LED_A"}, (330, 115)),
-    "D5": ("Device:LED", "LED", LED0805, {"1": "LED_K", "2": "LED_A"}, (330, 140)),
+    # --- светодиоды. RGB - что думает прошивка: общий анод на +3V3, катоды
+    # через резисторы к трём каналам одного таймера (TIM3), цвет - ШИМ.
+    # Зелёный и синий при 3.3 В почти без запаса (прямое 2.8-3.1 В), поэтому
+    # им 220 Ом, красному - 1 кОм: на глаз примерно поровну.
+    "D5": ("Device:LED_RABG", "XL-1615RGBC", RGB1615,
+           {"1": "LED_RK", "2": "+3V3", "3": "LED_BK", "4": "LED_GK"}, (300, 300)),
+    "R12": ("Device:R", "1k", R0402, {"1": "LED_RK", "2": "LED_R"}, (270, 335)),
+    "R13": ("Device:R", "220R", R0402, {"1": "LED_GK", "2": "LED_G"}, (300, 335)),
+    "R14": ("Device:R", "220R", R0402, {"1": "LED_BK", "2": "LED_B"}, (330, 335)),
+    # Активность шины - без прошивки: жёлтый от +3V3 на линию приёма
+    # трансивера. RXD уходит в ноль на каждом доминантном бите - светодиод
+    # мигает от любого кадра в шине, даже когда узел в ПЗУ-загрузчике или
+    # вовсе без прошивки. Ток около 1 мА, RXD это держит.
+    "R15": ("Device:R", "1k", R0402, {"1": "+3V3", "2": "CANLED_A"}, (380, 300)),
+    "D6": ("Device:LED", "LED yellow", LED0805, {"1": "CAN_RX", "2": "CANLED_A"}, (380, 330)),
 
     # --- шина CAN FD
     "U2": ("Interface_CAN_LIN:TCAN332", "TCAN332G", SOT238,
@@ -210,6 +226,13 @@ def place(b, at):
     for ref, (_, value, fp, _, _) in PARTS.items():
         x, y, rot = at[ref]
         b.place(ref, fp[0], fp[1], x, y, rot, value=value)
+    # Экран USB-C - к земляному полигону сплошь, без теплового барьера: это путь
+    # разряда с кабеля, и тонкие спицы ему ни к чему. Заодно барьер у этих
+    # крупных выводов не остаётся с одной спицей, когда рядом тесно.
+    import pcbnew
+    for p in b.fps["J3"].Pads():
+        if p.GetNumber() == "SH":
+            b.pad_zone_connection(p, pcbnew.ZONE_CONNECTION_FULL)
 
 
 def add(d, mcu=None):

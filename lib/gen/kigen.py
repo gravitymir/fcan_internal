@@ -171,6 +171,12 @@ class Symbol:
         self.pn_offset = float(m.group(1)) if m else 0.508
         self.pn_hide = _hidden(pn)
         self.pindict = {p.number: p for p in self.pins}
+        # флаги из библиотеки: паяная перемычка, например, в BOM не идёт - и
+        # футпринт у неё помечен так же, иначе DRC ругается на расхождение
+        own = blk[: blk.index("(property")] if "(property" in blk else blk
+        flags = own if self.parent else hdr
+        self.in_bom = re.search(r"\(in_bom\s+no\)", flags) is None
+        self.on_board = re.search(r"\(on_board\s+no\)", flags) is None
         # части многосекционного символа (LMV358: A, B и питание); у обычного - одна
         self.units = sorted({p.unit for p in self.pins if p.unit > 0}) or [1]
         self._bbox = None
@@ -193,11 +199,12 @@ class Symbol:
     def lib_symbols_entry(self):
         """Блок для секции (lib_symbols ...) схемы, с плоским (без extends) телом."""
         out = []
-        out.append('    (symbol "%s" %s(pin_names (offset %g)%s) (in_bom yes) (on_board yes)'
+        out.append('    (symbol "%s" %s(pin_names (offset %g)%s) (in_bom %s) (on_board %s)'
                    % (self.libid,
                       "(pin_numbers hide) " if self.pin_numbers_hide else "",
                       self.pn_offset,
-                      " hide" if self.pn_hide else ""))
+                      " hide" if self.pn_hide else "",
+                      "yes" if self.in_bom else "no", "yes" if self.on_board else "no"))
         order = ["Reference", "Value", "Footprint", "Datasheet"]
         keys = order + [k for k in self.props if k not in order]
         for i, k in enumerate(keys):
@@ -350,7 +357,9 @@ class Design:
             else:
                 rx, ry, vy = ax + x0, top - 3.81, top - 1.27
             o.append('  (symbol (lib_id "%s") (at %g %g 0) (unit %d)' % (p.libid, ax, ay, unit))
-            o.append("    (in_bom yes) (on_board yes) (dnp %s) (fields_autoplaced)" % ("yes" if p.dnp else "no"))
+            o.append("    (in_bom %s) (on_board %s) (dnp %s) (fields_autoplaced)"
+                     % ("yes" if p.sym.in_bom else "no", "yes" if p.sym.on_board else "no",
+                        "yes" if p.dnp else "no"))
             o.append("    (uuid %s)" % su)
             o.append('    (property "Reference" "%s" (at %g %g 0)' % (p.ref, rx, ry))
             o.append("      (effects (font (size 1.27 1.27)) (justify left))")

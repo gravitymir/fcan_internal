@@ -1,4 +1,4 @@
-ERC report (2026-11-29T17:10:29, Encoding UTF8)
+ERC report (2026-11-30T01:04:07, Encoding UTF8)
 Report includes: Errors
 
 ***** Sheet /
@@ -19,6 +19,9 @@ Report includes: Errors
     @(132.06 mm, 109.84 mm): Symbol U1 Pin 31 [PC7, Bidirectional, Line]
 [pin_not_connected]: Pin not connected
     ; error
+    @(132.06 mm, 112.38 mm): Symbol U1 Pin 1 [PC13, Bidirectional, Line]
+[pin_not_connected]: Pin not connected
+    ; error
     @(132.06 mm, 114.92 mm): Symbol U1 Pin 2 [PC14, Bidirectional, Line]
 [pin_not_connected]: Pin not connected
     ; error
@@ -31,12 +34,6 @@ Report includes: Errors
     @(187.94 mm, 92.06 mm): Symbol U1 Pin 16 [PA5, Bidirectional, Line]
 [pin_not_connected]: Pin not connected
     ; error
-    @(187.94 mm, 94.60 mm): Symbol U1 Pin 17 [PA6, Bidirectional, Line]
-[pin_not_connected]: Pin not connected
-    ; error
-    @(187.94 mm, 97.14 mm): Symbol U1 Pin 18 [PA7, Bidirectional, Line]
-[pin_not_connected]: Pin not connected
-    ; error
     @(187.94 mm, 99.68 mm): Symbol U1 Pin 28 [PA8, Bidirectional, Line]
 [pin_not_connected]: Pin not connected
     ; error
@@ -47,9 +44,6 @@ Report includes: Errors
 [pin_not_connected]: Pin not connected
     ; error
     @(187.94 mm, 117.46 mm): Symbol U1 Pin 37 [PA15, Bidirectional, Line]
-[pin_not_connected]: Pin not connected
-    ; error
-    @(187.94 mm, 122.54 mm): Symbol U1 Pin 19 [PB0, Bidirectional, Line]
 [pin_not_connected]: Pin not connected
     ; error
     @(187.94 mm, 125.08 mm): Symbol U1 Pin 20 [PB1, Bidirectional, Line]
@@ -75,7 +69,7 @@ Report includes: Errors
     ; error
     @(187.94 mm, 160.64 mm): Symbol U1 Pin 27 [PB15, Bidirectional, Line]
 
- ** ERC messages: 24  Errors 24  Warnings 0
+ ** ERC messages: 22  Errors 22  Warnings 0
 
  ** Ignored checks:
     - Global label only appears once in the schematic

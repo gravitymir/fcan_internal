@@ -10,6 +10,7 @@ kicadenv.quiet()
 import pcbnew
 
 FPDIR = kicadenv.FPDIR
+OWN_FPDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "footprints")
 
 
 def mm(v):
@@ -53,7 +54,10 @@ class Builder:
 
     # ---------------------------------------------------------- footprints
     def place(self, ref, lib, name, x, y, rot=0.0, back=False, value=""):
-        fp = pcbnew.FootprintLoad("%s/%s.pretty" % (FPDIR, lib), name)
+        # свои футпринты (тех, что нет в KiCad) - в lib/gen/footprints, они первые
+        own = os.path.join(OWN_FPDIR, lib + ".pretty")
+        src = own if os.path.exists(os.path.join(own, name + ".kicad_mod")) else "%s/%s.pretty" % (FPDIR, lib)
+        fp = pcbnew.FootprintLoad(src, name)
         if fp is None:
             raise KeyError("%s:%s" % (lib, name))
         fp.SetFPID(pcbnew.LIB_ID(lib, name))     # без имени библиотеки KiCad ругается на несоответствие схеме

@@ -55,9 +55,13 @@ LCSC = {
     ("100pF", "C_0402_1005Metric"): "C1546",     # FH 0402CG101J500NT, 50 В, C0G
     ("120R", "R_0603_1608Metric"): "C22787",     # Uniroyal 0603WAF1200T5E, 1% - терминатор CAN
     ("LED", "LED_0805_2012Metric"): "C84256",    # NationStar NCD0805R1, красный
+    ("LED yellow", "LED_0805_2012Metric"): "C2296",  # KENTO KT-0805Y, жёлтый, Basic - активность шины
     ("510R", "R_0805_2012Metric"): "C17734",     # Uniroyal 0805W8F5100T5E, 1% - мастер-подтяжка LIN
     ("470k", "R_0805_2012Metric"): "C17709",     # Uniroyal 0805W8F4703T5E, 1%, 150 В - вход вольтметра
     ("18k", "R_0402_1005Metric"): "C25762",      # Uniroyal 0402WGF1802TCE, 1%
+    # Дифусилитель вольтметра: 0.1 %, тонкая плёнка, одна серия - см. volt build.py
+    ("470k 0.1%", "R_0805_2012Metric"): "C136922",  # Yageo RT0805BRD07470KL, 0.1%, 25 ppm, 150 В
+    ("18k 0.1%", "R_0402_1005Metric"): "C852579",   # Yageo RT0402BRD0718KL, 0.1%, 25 ppm
     ("220R", "R_0402_1005Metric"): "C25091",     # Uniroyal 0402WGF2200TCE, 1%
     ("470pF", "C_0402_1005Metric"): "C75274",    # FH 0402CG471J500NT, 50 В, C0G
     ("1N4148W", "D_SOD-123"): "C81598",          # ST, Basic - защита от переполюсовки
@@ -68,6 +72,8 @@ LCSC = {
     # (C111514) + контакты SPH-002T-P0.5S (C111515), или готовый кабель "JST PH 2.0 4P".
     # Колодка внутренней шины, боковое исполнение - стандарт docs/BUS.md.
     ("BUS", "JST_PH_S4B-PH-K_1x04_P2.00mm_Horizontal"): "C157926",
+    # Щупы Volt-Node - та же серия на 2 вывода, 100 В; склад JLCPCB 130 859 на 30.11.2026
+    ("PROBE", "JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal"): "C173752",
     ("5V IN", "JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical"): "C131334",
     # PSU-Unit (питание от АКБ автомобиля), склад проверен 2026-10-12
     ("5V OUT", "JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical"): "C131334",
@@ -100,6 +106,7 @@ LCSC_ANY = {
     "STM32H723ZGT6": "C730146",
     "AP2210K-3.3": "C176959",  # SOT-23-5, 300 мА, вход 4.3...13.2 В
     "USBLC6-2SC6": "C7519",    # ST, SOT-23-6, ESD-защита D+/D-/VBUS, 3.5 пФ
+    "XL-1615RGBC": "C965840",  # Xinglight XL-1615RGBC-RF, RGB 1.6x1.5, общий анод
     "TLV75733": "C485517",   # TI TLV75733PDBVR, SOT-23-5, 1 А, падение <=0.425 В при 1 А
     "25MHz": "C9006",       # Yangxing X322525MOB4SI, SMD-3225 4 пада, CL 12 пФ
     "8MHz": "C115962",      # YXC X50328MSB2GI, SMD-5032 2 пада, CL 20 пФ - под обвязку 33 пФ
